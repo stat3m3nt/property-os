@@ -276,7 +276,7 @@ De-risks the entire project. Without this sprint, every later estimate is unreli
 - [x] The OpenAPI document at `/openapi/v1.json` declares the bearer scheme, and a JWT can be used via the generated TypeScript client (or a tool like Postman) to call the health endpoint
 - [x] CI pipeline is green on `main`
 
-### Close-out Status (implementation baseline: 2026-11-18)
+### Close-out Status (implementation baseline: 2026-11-28)
 
 Sprint 1 remains closed as the platform foundation. The following records update the
 original close-out notes to reflect work completed during Sprint 2. Tag: `v0.1.0-alpha`.
@@ -284,22 +284,18 @@ original close-out notes to reflect work completed during Sprint 2. Tag: `v0.1.0
 **Verified**
 - Health: `/api/v1/health` returns 200 locally and on staging; `/health` runs the database check.
 - Authentication: Supabase ES256 JWT validation works on the staging API; `/api/v1/auth/me` is available.
-- Tenant context: the API uses `X-Organization-Id`, validates the JWT `sub` against organization membership, and sets transaction-local `app.current_org_id`, as documented in ADR-0002.
+- Tenant context: the API uses `X-Organization-Id`, validates the JWT `sub` against organization membership, and sets transaction-local `app.current_org_id`, as documented in ADR-0002. RLS policies read it through `public.app_current_org_id()`, which returns NULL when no organization is set; a regression test covers the empty-setting case.
 - Database runtime security: staging uses the `propertyos_api` runtime role rather than `postgres`; the role is `NOSUPERUSER` and `NOBYPASSRLS`. See ADR-0003 and `supabase/scripts/verify-api-role.sql`.
-- Database testing: the Testcontainers/PostgreSQL fixture and database-backed integration tests now exist under `tests/PropertyOS.IntegrationTests/Database/`.
+- Database testing: the Testcontainers/PostgreSQL fixture runs the API as `propertyos_api`, with database-backed integration tests under `tests/PropertyOS.IntegrationTests/Database/`. The full solution test suite passes in CI.
 - Error responses: the standard error envelope is implemented through `ApiErrorWriter`, exception handling, status-code handling, and model-state validation.
+- CI: every PR runs the backend build and tests (including the Testcontainers suite), web lint, typecheck, Vitest tests and build, and mobile lint, typecheck and Android/iOS bundle checks. The `CI passed` job is the required status check on `main`, which is protected by a repository ruleset.
 - Documentation: ADR template and ADR-0001 through ADR-0003 exist in `docs/adr/`.
 
 **Remaining carry-overs / platform gaps**
 - [ ] `packages/shared-types` has not been created; web and mobile do not yet consume a shared types package.
 - [ ] The mobile app supports Supabase authentication but does not call the PropertyOS API yet.
-- [ ] There is no per-PR preview deployment; staging is the deployed integration environment.
-- [ ] CI runs backend build/tests and web lint/build, but does not yet run a dedicated web typecheck/test job or mobile checks.
-- [ ] The full Sprint 2 organization provisioning, settings, user-management, sessions, login-attempt, API-key, and permission-resolution workflows remain to be delivered and verified end-to-end.
-
-The targeted `DeletedOrganization_GetsNotFoundEnvelope` integration test passed on 2026-11-18.
-Run the full `FullyQualifiedName~Database` filter before treating the complete database
-integration suite as verified.
+- [~] Preview deployments: Vercel builds a web preview for every PR, but previews cannot call the staging API (CORS allows only the production web domain) and there is no per-PR API environment. Staging remains the deployed integration environment.
+- [ ] A 403 from `PermissionAuthorizationFilter` has no integration test for the `INSUFFICIENT_PERMISSION` envelope yet; the first permission-protected endpoint should add one.
 
 ### Dependencies
 None — this is the first sprint. All later sprints depend on this one.

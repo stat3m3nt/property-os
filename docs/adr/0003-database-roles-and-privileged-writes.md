@@ -1,6 +1,6 @@
 # ADR-0003: Runtime database role, migration identity, and privileged writes through SECURITY DEFINER functions
 
-- **Status:** Proposed (confirm or edit before marking Accepted)
+- **Status:** Accepted
 - **Date:** 2026-11-13
 - **Deciders:** Andrew Evboifo
 - **Related:** `docs/07-api-design.md` (section 8, least privilege for the service-role key), `docs/08-agile-sprints.md` (Sprint 2), ADR-0002, `supabase/scripts/bootstrap-api-role.sql`, `supabase/scripts/verify-api-role.sql`, `supabase/migrations/20261003190840_enable_rls_policies.sql`, `supabase/migrations/20261016120000_revoke_default_client_privileges.sql`
