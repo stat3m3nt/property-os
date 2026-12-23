@@ -92,30 +92,31 @@ Controllers are intentionally thin. All business logic lives in the Application 
 PropertyOS is a **single-database, shared-schema multi-tenant** system. Every tenant-owned table carries an `organization_id UUID NOT NULL` column, and PostgreSQL **Row Level Security (RLS)** is enabled on every tenant-owned table.
 
 ### 2.1 Tenant Resolution
-> **Implementation status (verified 2026-11-18):** the current API implementation uses
-> `X-Organization-Id`, not a JWT `org_id` claim, to select the active organization.
-> `OrganizationContextMiddleware` resolves the verified JWT `sub`, checks for a non-deleted
-> user with a membership in the selected organization, and starts a request transaction, and sets transaction-local
-> `app.current_org_id` with `set_config(..., true)`. PostgreSQL policies use
-> `public.app_current_org_id()` so an unset/empty setting resolves to NULL and fails
-> closed. There is no EF Core global tenant query filter or custom access-token hook in
-> the current implementation. See ADR-0002 and the migration
-> `supabase/migrations/20261116120000_add_app_current_org_id.sql`.
->
-> **Target-design note:** the JWT custom-claims flow in the numbered steps and sequence
-> diagrams below is the originally designed/future model, not a description of the
-> current runtime behavior. Do not implement that flow as Sprint 2 work unless ADR-0002
-> is explicitly superseded and the API contract, tests, and roadmap are updated together.
 
-1. The client authenticates via Supabase Auth and receives a JWT.
-2. The JWT's custom claims include `org_id` (the organization the authenticated user is currently acting within) and `role`.
-3. Every API request must carry `Authorization: Bearer <token>`.
-4. `OrganizationContextMiddleware` extracts `org_id` from the validated JWT and sets it into an `IOrganizationContext` (scoped DI service) for the lifetime of the request.
-5. `PropertyOsDbContext` applies a global EF Core query filter: `HasQueryFilter(e => e.OrganizationId == _organizationContext.OrganizationId)` on every tenant-scoped entity.
-6. In addition to the EF Core filter (defense at the application layer), PostgreSQL RLS policies enforce the same isolation at the database layer, using `public.app_current_org_id()`. `OrganizationContextMiddleware` sets the transaction-local value with `set_config('app.current_org_id', <organization-id>, true)` inside the request transaction.
+**Current implementation (verified 2026-11-18):** The active organization is selected through the `X-Organization-Id` request header, not through a JWT `org_id` claim.
+
+The client authenticates through Supabase Auth and sends the resulting access token with each authenticated API request. The API validates the JWT and uses its verified `sub` claim to identify the authenticated user.
+
+`OrganizationContextMiddleware` then:
+
+1. Reads the requested organization from the `X-Organization-Id` header.
+2. Resolves the authenticated user from the verified JWT `sub` claim.
+3. Starts a request-scoped database transaction.
+4. Sets the transaction-local PostgreSQL setting `app.current_org_id` using `set_config('app.current_org_id', <organization-id>, true)`.
+5. Verifies that the user exists, is not deleted, and has an active membership in the requested organization.
+6. Makes the validated organization context available to the remainder of the request.
+
+PostgreSQL RLS policies use `public.app_current_org_id()` to obtain the active organization. If the setting is missing or empty, the function returns `NULL`, causing tenant-scoped policies to fail closed.
+
+The current implementation does not use an EF Core global tenant query filter or a Supabase custom access-token hook for organization or permission claims.
+
+See ADR-0002 for organization context resolution and ADR-0004 for server-side permission resolution.
+
+**Important authorization rule:** The JWT establishes user identity. The request header selects the organization. The API verifies membership and resolves permissions server-side. The API must never trust client-supplied `org_id`, `role`, or `permissions` claims to make authorization decisions.
+
+Example RLS policy:
 
 ```sql
--- Example RLS policy (Properties table)
 ALTER TABLE properties ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY tenant_isolation_properties ON properties
@@ -123,13 +124,15 @@ CREATE POLICY tenant_isolation_properties ON properties
     WITH CHECK (organization_id = (SELECT public.app_current_org_id()));
 ```
 
-This gives PropertyOS **defense in depth**: even if an application-layer bug omitted the `WHERE organization_id = @orgId` predicate, the database itself would refuse to return or mutate rows belonging to another tenant.
+This provides defense in depth: the API establishes the organization context, while PostgreSQL RLS enforces tenant isolation at the database layer.
 
 ### 2.2 Guarantees
 
-- No controller accepts `organizationId` as a client-supplied parameter for scoping reads/writes. It is always derived from the JWT, never from the request body, query string, or route.
-- Cross-tenant references (e.g., a `unitId` that does not belong to the caller's organization) resolve as `404 Not Found`, never `403 Forbidden` — this avoids leaking the existence of another tenant's data.
-- Platform-level endpoints (billing plans, platform invoices, system settings) are the only endpoints that operate outside the standard organization scope, and they require the elevated `platform_admin` role, itself still subject to its own row-level restrictions.
+- No controller accepts `organizationId` as a client-supplied parameter for tenant scoping. The active organization is selected through the `X-Organization-Id` header and validated by `OrganizationContextMiddleware`.
+- The authenticated user's identity is established through the verified JWT `sub` claim. Organization membership is checked server-side against the database.
+- Roles and permissions are resolved server-side using the authenticated user, validated organization context, active membership, assigned roles, and `RolePermissions`. Authorization decisions must not rely on client-supplied JWT `org_id`, `role`, or `permissions` claims.
+- Cross-tenant references (e.g., a `unitId` that does not belong to the caller's organization) resolve as `404 Not Found`, never `403 Forbidden`, to avoid leaking the existence of another tenant's data.
+- Platform-level endpoints (billing plans, platform invoices, system settings) are the only endpoints that operate outside the standard organization scope, and they require the appropriate platform-level authorization.
 - Bulk/report endpoints that aggregate across an organization (e.g., `GET /api/v1/properties/{id}/financial-summary`) still execute inside the tenant-scoped connection and cannot escape the RLS boundary.
 
 ### 2.3 Superadmin / Support Access
@@ -139,27 +142,61 @@ Internal Anthropic-style "impersonate tenant for support" access is **not** impl
 ---
 
 ## 3. Authentication & Authorization
-
 ### 3.1 Identity Provider
 
-PropertyOS delegates identity to **Supabase Authentication**. Supabase issues short-lived JWTs (default TTL 3600s) signed with the project's JWT secret (HS256) or, in projects using asymmetric signing, ES256 via Supabase's JWKS endpoint.
+PropertyOS delegates identity to **Supabase Authentication**. Supabase issues short-lived access tokens (default TTL 3600 seconds) and refresh tokens. Access tokens are signed using the project's configured JWT signing method. For projects using asymmetric signing, the API validates tokens using the issuer's published signing keys through Supabase's JWKS endpoint.
+
+The access token establishes the authenticated user's identity. It is not the source of the active organization, role assignments, or effective permissions.
+
+For authenticated organization-scoped API requests, the client sends:
+
+- `Authorization: Bearer <access_token>` — the Supabase access token.
+- `X-Organization-Id: <organization-uuid>` — the organization the user is requesting to access.
+
+The API validates the JWT and uses its verified `sub` claim to identify the authenticated user. `OrganizationContextMiddleware` validates the requested organization and the user's active membership before establishing the transaction-local PostgreSQL organization context.
+
+Authorization is evaluated server-side using the authenticated user, validated organization context, active membership, assigned roles, and `RolePermissions`. See ADR-0002 for organization context resolution and ADR-0004 for server-side permission resolution.
+
+The authentication and authorization flow is:
 
 ```mermaid
 sequenceDiagram
     participant U as Client (Web/Mobile)
     participant SB as Supabase Auth
     participant API as PropertyOS API
+    participant MW as OrganizationContextMiddleware
+    participant AUTH as PermissionAuthorizationFilter
     participant DB as PostgreSQL
 
-    U->>SB: POST /auth/v1/token (email + password)
+    U->>SB: Authenticate (email + password)
     SB-->>U: access_token (JWT) + refresh_token
-    U->>API: GET /api/v1/properties<br/>Authorization: Bearer <JWT>
-    API->>API: Validate JWT signature & expiry
-    API->>API: Extract claims (sub, org_id, role, permissions)
-    API->>DB: SET LOCAL app.current_org_id = org_id
-    API->>DB: Query properties (RLS enforced)
-    DB-->>API: Rows scoped to org_id
-    API-->>U: 200 OK + JSON payload
+
+    U->>API: API request + Bearer JWT + X-Organization-Id
+    API->>API: Validate JWT signature, issuer and expiry
+    API->>API: Extract verified sub claim
+    API->>MW: Establish organization context
+    MW->>DB: Begin request transaction
+    MW->>DB: Set transaction-local app.current_org_id
+    MW->>DB: Verify user and active organization membership
+    DB-->>MW: Membership validation result
+
+    alt Membership is invalid
+        MW-->>API: 403 ORGANIZATION_ACCESS_DENIED
+        API-->>U: Standard error envelope
+    else Membership is valid
+        MW-->>API: Validated organization context
+        API->>AUTH: Evaluate required permission
+        AUTH->>DB: Resolve roles and permissions server-side
+        DB-->>AUTH: Effective permissions
+        alt Permission is missing
+            AUTH-->>API: 403 INSUFFICIENT_PERMISSION
+            API-->>U: Standard error envelope
+        else Permission is granted
+            API->>DB: Execute tenant-scoped query (RLS enforced)
+            DB-->>API: Rows scoped to active organization
+            API-->>U: 200 OK + JSON payload
+        end
+    end
 ```
 
 ### 3.2 JWT Validation
@@ -171,25 +208,24 @@ The ASP.NET Core JWT bearer authentication handler is configured with:
 - `ClockSkew`: 60 seconds.
 - On failure, the middleware short-circuits with `401 Unauthorized` using the standard error envelope (Section 6), and never leaks whether the failure was due to expiry, signature mismatch, or malformed token.
 
-### 3.3 Claims Schema
 
-> **Target design, not current implementation:** the claims below describe the intended
-> future token contract. The current API does not issue or consume `org_id`, `role`,
-> `permissions`, or `session_id` custom claims. Tenant selection currently uses
-> `X-Organization-Id` and database membership validation as described in Section 2.1
-> and ADR-0002. Implement a custom access-token hook only if ADR-0002 is superseded.
+### 3.3 JWT Claims Schema
 
-| Claim | Description |
-|---|---|
-| `sub` | Supabase user UUID — maps to `Users.id` |
-| `email` | User's email address |
-| `org_id` | Active organization UUID — maps to `Organizations.id` |
-| `role` | Primary role slug, e.g. `org_admin`, `property_manager`, `tenant`, `vendor`, `platform_admin` |
-| `permissions` | Array of fine-grained permission strings resolved at token-issue time, e.g. `["leases:read", "leases:write", "invoices:void"]` |
-| `session_id` | Maps to `UserSessions.id`, used for session revocation checks |
-| `iat` / `exp` | Standard issued-at / expiry timestamps |
+PropertyOS uses Supabase Authentication as its identity provider. The API validates Supabase-issued access tokens and uses the verified `sub` claim as the authenticated user's identity.
 
-Custom claims (`org_id`, `role`, `permissions`, `session_id`) are populated by a Postgres function wired into Supabase's **Auth Hooks** (`custom_access_token_hook`), which reads from `Users`, `UserOrganizationRoles`, and `RolePermissions` at token-mint time.
+The API does not require custom organization, role, or permission claims. In particular, `org_id`, `role`, and `permissions` are not part of the authorization contract. The application does not use a Supabase custom access-token hook to populate these claims.
+
+| Claim | Description | PropertyOS usage |
+|---|---|---|
+| `sub` | Supabase user UUID | Required identity claim; maps to `Users.id` |
+| `email` | User's email address, when included | Informational identity data; not an authorization input |
+| `iat` / `exp` | Standard issued-at and expiry timestamps | Used as part of token validation |
+
+The client selects the active organization by sending `X-Organization-Id` on tenant-scoped API requests. `OrganizationContextMiddleware` validates the authenticated user's membership in that organization and establishes the request's database tenant context.
+
+Roles and permissions are resolved server-side from the database. The API must never make an authorization decision using client-supplied or unverified organization, role, or permission values.
+
+The API does not assume that a Supabase access token contains a `session_id` claim. Before implementing session-revocation checks that depend on a token session identifier, verify the actual claim issued by the configured Supabase project and document the mapping to `UserSessions`. See ADR-0004.
 
 ### 3.4 Authorization Middleware & RBAC
 
@@ -200,23 +236,38 @@ Authorization is enforced with a custom `[RequirePermission("resource:action")]`
 [RequirePermission("properties:write")]
 public async Task<IActionResult> CreateProperty([FromBody] CreatePropertyRequest request)
 {
-    var result = await _propertyService.CreateAsync(request, _organizationContext.OrganizationId);
+    var result = await _propertyService.CreateAsync(
+        request,
+        _organizationContext.OrganizationId);
+
     return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
 }
 ```
 
-`PermissionAuthorizationFilter` runs after authentication and:
+`OrganizationContextMiddleware` runs after authentication and before authorization. It validates the selected organization against the authenticated user's active membership and establishes the transaction-local database tenant context.
 
-1. Reads the `permissions` claim array from the validated principal.
-2. Checks membership of the required permission string.
-3. If the session has been revoked (checked against `UserSessions.revoked_at IS NOT NULL` via a lightweight cache-backed lookup), returns `401 Unauthorized`.
-4. If the permission is absent, returns `403 Forbidden` with an error code of `INSUFFICIENT_PERMISSION`.
+**Implementation status:** The server-side permission-resolution approach is the accepted design under ADR-0004. `IPermissionResolver` and its integration with `PermissionAuthorizationFilter` are Sprint 2 implementation work; the following describes the target authorization behavior.
+
+`PermissionAuthorizationFilter` runs after the organization context has been established and:
+
+1. Reads the required permission from the `[RequirePermission]` attribute.
+2. Uses `IPermissionResolver` to resolve the authenticated user's effective permissions for the active organization from server-side role and permission data.
+3. Allows the action to proceed only when the required permission is present.
+4. Returns `403 Forbidden` with the standard API error envelope and error code `INSUFFICIENT_PERMISSION` when the permission is absent.
+
+The resolver uses the verified authenticated user identity and the organization context established by the middleware. It must not accept an arbitrary organization identifier from the request as a substitute for that context.
+
+Permission changes and membership revocations must affect subsequent authorization requests. Permission resolution initially uses database-backed lookups without a cache. Any future cache must provide reliable invalidation across application instances.
+
+Session revocation is a separate authentication/session-validity concern; it must not be implemented by trusting an assumed custom JWT claim. Before connecting `UserSessions` to Supabase-issued tokens, verify the actual token session identifier and its mapping. See ADR-0004.
 
 ### 3.5 Role Resolution
 
 Roles may be either platform-level global roles or organization-owned roles. Organization-owned roles are scoped to a single organization, and a user may hold different roles in different organizations through `UserOrganizationRoles`. Global system roles have no owning organization (`Roles.OrganizationId` is `NULL`) and are shared across organizations.
 
-`Users` rows represent platform-level identities with no `organization_id` column of their own; every user-to-organization relationship, including a user's first organization, is represented by a row in `UserOrganizationRoles` (DB table: `user_organization_roles`), keyed on `(user_id, organization_id, role_id)`. A JWT's `org_id` claim (§3.3) reflects the user's active organization for that session, not their only one.
+`Users` rows represent platform-level identities with no `organization_id` column of their own. Every user-to-organization relationship, including a user's first organization, is represented by a row in `UserOrganizationRoles` (database table: `user_organization_roles`), keyed on `(user_id, organization_id, role_id)`.
+
+The active organization is selected per request through `X-Organization-Id`, not through a JWT `org_id` claim. `OrganizationContextMiddleware` validates the user's membership in that organization. `IPermissionResolver` then resolves the roles and effective permissions applicable to that authenticated user in the established organization context.
 
 | Role | Description |
 |---|---|
@@ -240,10 +291,13 @@ Permissions follow a `resource:action` convention (see Appendix A for the full m
 
 Permissions are additive per role via `RolePermissions`. An organization admin may customize role-permission assignments for organization-owned roles. System-defined global roles have no owning organization (`Roles.OrganizationId` is `NULL`), and their permission assignments are shared across organizations. Organization-specific role-permission assignments are scoped through the associated role rather than a separate `OrganizationId` column on `RolePermissions`.
 
+`IPermissionResolver` computes effective permissions at authorization time from the authenticated user's applicable role assignments and the corresponding `RolePermissions` records. These effective permissions are server-side authorization data; they are not stored in or trusted from JWT claims.
+
+The frontend may retrieve effective permissions through an authenticated API response to control UI visibility. Such information is for presentation only and never replaces server-side authorization checks.
+
 ---
 
 ## 4. API Standards & Conventions
-
 ### 4.1 REST Principles
 
 - Resources are nouns, always **plural** (`/properties`, `/leases`, `/invoices`), never verbs, except for well-defined **action sub-resources** (Section 7.19 lists these) which use a verb suffix on an existing resource path, e.g. `POST /api/v1/leases/{id}/renew`.
@@ -489,8 +543,8 @@ Each domain section documents its resource model, endpoint summary table, and fu
 
 #### `GET /api/v1/organizations/current`
 
-- **Purpose:** Returns the organization identified by the caller's JWT `org_id` claim.
-- **Auth:** Required. **Permission:** `organizations:read`.
+- **Purpose:** Returns the organization selected by the request's `X-Organization-Id` header and validated by `OrganizationContextMiddleware`.
+- **Auth:** Required. The caller must have an active membership in the selected organization. **Permission:** `organizations:read`, resolved server-side under ADR-0004.
 - **Path/Query Parameters:** None.
 - **Response 200:**
 
@@ -1172,7 +1226,7 @@ This domain models the physical hierarchy: an **Organization** owns **Properties
 #### `POST /api/v1/work-orders/{id}/assign-vendor` (Action — "Assign Vendor")
 
 - **Request Body:** `{ "vendorId": "b1c2...", "scheduledDate": "2026-08-03T14:00:00.000Z", "estimatedCost": 220.00 }`
-- **Business Rules:** Writes a `VendorAssignments` row and transitions `WorkOrders.status` to `ASSIGNED`; if the vendor is already assigned to more than the organization's configured concurrent-job limit for that day, returns `422 VENDOR_OVER_CAPACITY` (soft warning, overridable by `org_admin` via `?override=true`). Vendor users (`role = vendor`) authenticate with restricted JWT permissions and can only ever see `WorkOrders` where a `VendorAssignments` row links them — enforced by an additional predicate beyond standard org scoping.
+- **Business Rules:** Writes a `VendorAssignments` row and transitions `WorkOrders.status` to `ASSIGNED`; if the vendor is already assigned to more than the organization's configured concurrent-job limit for that day, returns `422 VENDOR_OVER_CAPACITY` (soft warning, overridable by `org_admin` via `?override=true`). Vendor users are authorized through server-side membership, role, and permission checks; they can only access `WorkOrders` linked to them through a `VendorAssignments` row. This resource-level restriction is enforced by an additional predicate beyond standard organization scoping, not by restricted JWT permission claims.
 - **Responses:** `200`, `400`, `403`, `404`, `422`.
 
 #### `POST /api/v1/work-orders/{id}/complete` (Action — "Complete Work Order")
@@ -1478,7 +1532,7 @@ The following table consolidates every non-CRUD "action" endpoint referenced acr
 | **Output Encoding** | All API responses are `application/json`; no endpoint renders raw HTML/user input into a browser context server-side, eliminating stored-XSS-via-API-response as an attack surface (the Next.js frontend is separately responsible for encoding on render). |
 | **File Upload Validation** | Byte-level MIME sniffing, extension allowlisting, size limits enforced at both Kestrel and application layers, and asynchronous malware scanning before a file becomes downloadable (Sections 7.9, 7.11). |
 | **Permission Checks** | Declarative `[RequirePermission]` attributes (Section 3.4) plus defense-in-depth service-layer checks for resource-level ownership beyond simple RBAC (e.g., tenant-can-only-see-own-lease). |
-| **Organization Isolation** | Section 2 — EF Core global query filters plus PostgreSQL RLS, applied at every layer independently. |
+| **Organization Isolation** | Section 2 — `OrganizationContextMiddleware` validates the selected organization and establishes transaction-local `app.current_org_id`; PostgreSQL RLS policies enforce tenant isolation using `public.app_current_org_id()`. The API does not rely on EF Core global tenant query filters. |
 | **Secrets Management** | Stripe keys, Supabase service-role keys, and JWT signing secrets are stored in the hosting platform's secret manager and injected via environment variables — never committed to source control or logged, including in exception messages (a custom `Serilog` destructuring policy redacts fields named `*secret*`, `*key*`, `*token*`, `*password*`). |
 | **Least Privilege for Service-Role Key** | The Supabase service-role key (which bypasses RLS) is used exclusively by a narrow set of trusted background-job contexts (e.g., cross-tenant billing reconciliation) and is never exposed to, or reachable from, standard request-scoped controller code paths. |
 
@@ -1572,22 +1626,31 @@ The generated OpenAPI document is published at `/openapi/v1.json` (via `app.MapO
 
 ### 10.1 Login Flow
 
+The login flow authenticates the user through Supabase Auth. The access token establishes identity; the client selects an active organization through `X-Organization-Id`. The API validates organization membership before continuing the request. Organization roles and permissions are resolved server-side under ADR-0004.
+
 ```mermaid
 sequenceDiagram
     participant U as User (Web/Mobile)
     participant SB as Supabase Auth
-    participant Hook as Custom Access Token Hook
     participant API as PropertyOS API
+    participant MW as OrganizationContextMiddleware
+    participant DB as PostgreSQL (RLS)
 
-    U->>SB: POST /auth/v1/token?grant_type=password
-    SB->>Hook: Invoke custom_access_token_hook(user)
-    Hook->>Hook: Resolve org_id, role, permissions, session_id
-    Hook-->>SB: Enriched JWT claims
+    U->>SB: Authenticate with credentials
     SB-->>U: access_token (JWT), refresh_token
-    U->>API: GET /api/v1/organizations/current<br/>Authorization: Bearer <JWT>
-    API->>API: Validate signature, expiry, session_id not revoked
+    U->>API: GET /api/v1/organizations/current
+    Note over U,API: Authorization: Bearer JWT + X-Organization-Id
+    API->>API: Validate JWT signature, issuer, expiry and subject
+    API->>MW: Establish organization context
+    MW->>DB: Begin transaction and validate user membership
+    MW->>DB: Set transaction-local app.current_org_id
+    DB-->>MW: Membership validation result
+    MW-->>API: Validated organization context
+    API->>DB: Resolve roles and permissions server-side
+    DB-->>API: Effective permissions
     API-->>U: 200 OK (organization profile)
 ```
+**Important:** This diagram does not assume a custom Supabase access-token hook or a `session_id` JWT claim. Session revocation remains a separate design concern until the actual token contract is verified.
 
 ### 10.2 Create Property
 
