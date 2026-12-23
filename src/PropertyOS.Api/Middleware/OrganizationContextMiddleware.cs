@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using PropertyOS.Api.Errors;
 using PropertyOS.Application.Abstractions;
 using PropertyOS.Domain.Entities;
+using PropertyOS.Domain.Enums;
 using PropertyOS.Infrastructure.Data;
 
 namespace PropertyOS.Api.Middleware;
@@ -92,6 +93,7 @@ public sealed class OrganizationContextMiddleware
             // user ID supplied by the caller. RLS is active for this query.
             var isMember = await db.Set<User>().AnyAsync(
                 user => user.SupabaseAuthId == supabaseAuthId
+                    && user.Status == UserStatus.Active
                     && !user.IsDeleted
                     && user.UserOrganizationRoles.Any(
                         membership => membership.OrganizationId == organizationId),

@@ -1,51 +1,128 @@
+﻿using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using PropertyOS.Api.Errors;
+using PropertyOS.Application.Abstractions;
 using PropertyOS.Application.Authorization;
 
 namespace PropertyOS.Api.Authorization;
 
 /// <summary>
-/// Enforces permissions declared through <see cref="RequirePermissionAttribute"/>.
+/// Enforces permissions declared through <see cref="RequirePermissionAttribute"/>
+/// using database-backed permission resolution.
 /// </summary>
 public sealed class PermissionAuthorizationFilter : IAsyncAuthorizationFilter
 {
+    private readonly IPermissionResolver _permissionResolver;
+    private readonly IOrganizationContext _organizationContext;
+
     /// <summary>
-    /// Authorizes the current request based on permission claims in the authenticated user.
+    /// Initializes the permission authorization filter.
     /// </summary>
-    /// <param name="context">The authorization filter context.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public Task OnAuthorizationAsync(AuthorizationFilterContext context)
+    /// <param name="permissionResolver">Resolves database-backed permissions.</param>
+    /// <param name="organizationContext">Provides the validated organization context.</param>
+    public PermissionAuthorizationFilter(
+        IPermissionResolver permissionResolver,
+        IOrganizationContext organizationContext)
     {
-        var attributes = context.ActionDescriptor.EndpointMetadata
+        _permissionResolver = permissionResolver;
+        _organizationContext = organizationContext;
+    }
+
+    /// <inheritdoc />
+    public async Task OnAuthorizationAsync(AuthorizationFilterContext context)
+    {
+        var endpointMetadata = context.ActionDescriptor.EndpointMetadata;
+
+        if (endpointMetadata.OfType<IAllowAnonymous>().Any())
+        {
+            return;
+        }
+
+        var attributes = endpointMetadata
             .OfType<RequirePermissionAttribute>()
             .ToArray();
 
-        // Endpoints without [RequirePermission] do not require permission checks.
         if (attributes.Length == 0)
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        // An endpoint requiring a permission must have an authenticated user.
-        if (context.HttpContext.User.Identity?.IsAuthenticated != true)
+        var httpContext = context.HttpContext;
+        var cancellationToken = httpContext.RequestAborted;
+
+        if (httpContext.User.Identity?.IsAuthenticated != true)
         {
-            context.Result = new UnauthorizedResult();
-            return Task.CompletedTask;
+            await ApiErrorWriter.WriteAsync(
+                httpContext,
+                StatusCodes.Status401Unauthorized,
+                ErrorCodes.Unauthorized,
+                "Authentication is required.");
+
+            context.Result = new EmptyResult();
+            return;
         }
 
-        var permissions = context.HttpContext.User
-            .FindAll("permission")
-            .Select(claim => claim.Value)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var subject = httpContext.User.FindFirst("sub")?.Value
+            ?? httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
-        var hasRequiredPermissions = attributes.All(
-            attribute => permissions.Contains(attribute.Permission));
-
-        if (!hasRequiredPermissions)
+        if (!Guid.TryParse(subject, out var supabaseAuthId))
         {
-            context.Result = new ForbidResult();
+            await ApiErrorWriter.WriteAsync(
+                httpContext,
+                StatusCodes.Status401Unauthorized,
+                ErrorCodes.Unauthorized,
+                "The authenticated user identity is invalid.");
+
+            context.Result = new EmptyResult();
+            return;
         }
 
-        return Task.CompletedTask;
+        if (!_organizationContext.IsResolved
+            || !_organizationContext.OrganizationId.HasValue
+            || _organizationContext.OrganizationId.Value == Guid.Empty)
+        {
+            await ApiErrorWriter.WriteAsync(
+                httpContext,
+                StatusCodes.Status403Forbidden,
+                ErrorCodes.OrganizationAccessDenied,
+                "A valid organization context is required.");
+
+            context.Result = new EmptyResult();
+            return;
+        }
+
+        var organizationId = _organizationContext.OrganizationId.Value;
+
+        var permissions = await _permissionResolver.ResolveAsync(
+            supabaseAuthId,
+            organizationId,
+            cancellationToken);
+
+        var missingPermissions = attributes
+            .Select(attribute => attribute.Permission)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(permission => !permissions.Contains(permission))
+            .ToArray();
+
+        if (missingPermissions.Length == 0)
+        {
+            return;
+        }
+
+        await ApiErrorWriter.WriteAsync(
+            httpContext,
+            StatusCodes.Status403Forbidden,
+            ErrorCodes.InsufficientPermission,
+            "You do not have the required permission to perform this action.",
+            missingPermissions
+                .Select(permission => new ErrorDetail(
+                    permission,
+                    "Required permission is not assigned to the user."))
+                .ToArray());
+
+        context.Result = new EmptyResult();
     }
 }
