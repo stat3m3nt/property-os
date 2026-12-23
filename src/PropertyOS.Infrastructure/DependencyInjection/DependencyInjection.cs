@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using PropertyOS.Infrastructure.Authorization;
 using PropertyOS.Infrastructure.Data;
 using PropertyOS.Application.Abstractions;
 using PropertyOS.Infrastructure.Authentication;
@@ -26,6 +27,7 @@ public static class DependencyInjection
             options.UseNpgsql(
                 configuration.GetConnectionString("DefaultConnection")));
         services.AddScoped<IOrganizationContext, OrganizationContext>();
+        services.AddScoped<IPermissionResolver, PermissionResolver>();
         return services;
     }
 }

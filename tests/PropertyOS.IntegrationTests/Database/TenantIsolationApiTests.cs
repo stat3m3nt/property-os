@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using PropertyOS.Domain.Enums;
 
 namespace PropertyOS.IntegrationTests.Database;
 
@@ -102,6 +103,35 @@ public sealed class TenantIsolationApiTests
 
         await ApiAssert.ErrorAsync(
             response, HttpStatusCode.Forbidden, "ORGANIZATION_ACCESS_DENIED");
+    }
+
+    /// <summary>
+    /// An inactive user loses organization access even though the membership row remains.
+    /// </summary>
+    [Fact]
+    public async Task InactiveUser_GetsForbiddenEnvelope()
+    {
+        var organizationId = await _fixture.SeedOrganizationAsync();
+        var (userId, authId) = await _fixture.SeedUserAsync();
+        await _fixture.SeedMembershipAsync(userId, organizationId);
+
+        await _fixture.ExecuteAdminAsync(
+            """
+            UPDATE users
+            SET "Status" = @status
+            WHERE "Id" = @userId
+            """,
+            ("status", (int)UserStatus.Inactive),
+            ("userId", userId));
+
+        using var client = _fixture.CreateClient(authId, organizationId);
+
+        var response = await client.GetAsync(CurrentOrganizationPath);
+
+        await ApiAssert.ErrorAsync(
+            response,
+            HttpStatusCode.Forbidden,
+            "ORGANIZATION_ACCESS_DENIED");
     }
 
     /// <summary>
