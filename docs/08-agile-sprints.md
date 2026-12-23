@@ -358,7 +358,7 @@ This is the sprint that makes PropertyOS *actually multi-tenant*. Every feature 
 - Implement the organization, user, and API-key use cases/services as they are needed. ADR-0001 records the current decision not to introduce a generic repository layer; do not add repositories solely to match the original roadmap wording.
 - Invitation flow integrating Supabase Auth's invite-link API; decide and document the narrowly scoped server-side credential path before implementation, as called out in ADR-0003. Never expose the service-role key to request-scoped controller code.
 - API key generation with bcrypt hashing at rest, scoped-permission validation on creation
-- Session revocation check integrated into the authorization pipeline (cached lookup against `UserSessions.revoked_at`)
+- Implement session revocation using verified Supabase-issued token session identifiers and `UserSessions`; first verify the actual token claim and its mapping before relying on it. Start with database-backed checks without caching, consistent with ADR-0004.
 
 ### Frontend Work
 - Organization settings page (name, billing email, time zone, currency)
@@ -371,18 +371,26 @@ This is the sprint that makes PropertyOS *actually multi-tenant*. Every feature 
 
 ### Testing Tasks
 - Integration tests proving cross-tenant isolation: user in Org A cannot read/write Org B's `Users`/`Organizations` rows even via crafted requests
-- Unit tests for permission resolution (role → permissions → effective permissions)
-- Contract tests for `/api-keys` one-time-reveal behavior
+- Unit tests for `IPermissionResolver`, covering global roles, organization-owned roles, additive permissions, users with different permissions in different organizations, and users with multiple role assignments.
+- Authorization integration tests proving that permission changes and membership revocations affect subsequent requests, and that forged or client-supplied `org_id`, `role`, and `permissions` JWT claims cannot grant access.
+- Verify that missing permissions return `403 INSUFFICIENT_PERMISSION` using the standard API error envelope.
+- Contract tests for `/api-keys` one-time-reveal behavior.
 
 ### Documentation Tasks
-- Reconcile the authentication and tenant-resolution sections of `docs/07-api-design.md` with the implemented header-based flow; keep the implementation decision in `docs/adr/0002-organization-context-via-header.md` and the privileged-write decision in `docs/adr/0003-database-roles-and-privileged-writes.md`.
+- Keep `docs/07-api-design.md` aligned with the implemented header-based tenant-resolution flow and accepted server-side permission-resolution design. Keep organization context decisions in ADR-0002, privileged-write decisions in ADR-0003, and server-side permission-resolution decisions in ADR-0004.
 - Appendix A permission matrix in `07-api-design.md` validated against seeded role data
 
 ### Definition of Done
-- [ ] A brand-new organization can be provisioned, staffed with 3+ users across different roles, and selected on requests using `X-Organization-Id`; the API validates the caller's JWT `sub` against active membership. Do not require `org_id`/role/permission JWT claims unless ADR-0002 is superseded.
-- [ ] RLS integration tests pass (cross-tenant read/write attempts return empty/404, never another tenant's data)
-- [ ] API key creation, rotation, and revocation work end-to-end including the 24-hour grace window
-- [ ] All endpoints listed above pass their documented contract tests
+- [ ] A brand-new organization can be provisioned, staffed with 3+ users across different roles, and selected on requests using `X-Organization-Id`; the API validates the caller's verified JWT `sub` against active membership.
+- [ ] Organization selection and membership validation do not depend on custom JWT `org_id` or `role` claims.
+- [ ] `IPermissionResolver` resolves effective permissions server-side from active membership, assigned global and organization-owned roles, and `RolePermissions`, consistent with ADR-0004.
+- [ ] Authorization tests prove that the same user can have different effective permissions in different organizations, and that forged or client-supplied organization, role, or permission claims cannot grant access.
+- [ ] Missing permissions return `403 INSUFFICIENT_PERMISSION` using the standard API error envelope.
+- [ ] Permission changes and membership revocations affect subsequent authorization requests; permission resolution starts without caching.
+- [ ] Session revocation uses a verified Supabase-issued token session identifier and the `UserSessions` records; the actual token claim and mapping are verified before implementation.
+- [ ] RLS integration tests pass (cross-tenant read/write attempts return empty/404, never another tenant's data).
+- [ ] API key creation, rotation, and revocation work end-to-end including the 24-hour grace window.
+- [ ] All endpoints listed above pass their documented contract tests.
 
 ### Dependencies
 Requires Sprint 1 (auth middleware, DbContext, CI). Blocks Sprints 3–10 (every later domain requires `organizationId` scoping and permission checks).
