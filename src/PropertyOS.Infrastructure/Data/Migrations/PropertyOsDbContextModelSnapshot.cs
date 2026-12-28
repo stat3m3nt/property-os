@@ -93,6 +93,141 @@ namespace PropertyOS.Infrastructure.Data.Migrations
                     b.ToTable("organizations", (string)null);
                 });
 
+            modelBuilder.Entity("PropertyOS.Domain.Entities.OrganizationSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AllowPartialPayments")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("AutoGenerateMonthlyRent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<bool>("CompoundingLateFees")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DateFormat")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("YYYY-MM-DD");
+
+                    b.Property<string>("DefaultCurrency")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasDefaultValue("CAD");
+
+                    b.Property<int>("DefaultLeaseTermMonths")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(12);
+
+                    b.Property<int>("InvoiceDueDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(30);
+
+                    b.Property<string>("InvoiceNumberPrefix")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("INV-");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("en");
+
+                    b.Property<string>("LateFeeCalculationType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Flat");
+
+                    b.Property<decimal>("LateFeeFlatAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(50.00m);
+
+                    b.Property<int>("LateFeeGraceDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(5);
+
+                    b.Property<decimal>("LateFeePercentage")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasDefaultValue(5.00m);
+
+                    b.Property<bool>("LateFeesEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<bool>("MaintenanceAutoAssign")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<bool>("NotifyTenantsOnMaintenanceStatusChange")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TimeZone")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasDefaultValue("America/Toronto");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId")
+                        .IsUnique();
+
+                    b.ToTable("organization_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_organization_settings_default_lease_term_months", "\"DefaultLeaseTermMonths\" > 0");
+
+                            t.HasCheckConstraint("CK_organization_settings_invoice_due_days", "\"InvoiceDueDays\" > 0");
+
+                            t.HasCheckConstraint("CK_organization_settings_late_fee_calculation_type", "\"LateFeeCalculationType\" IN ('Flat', 'Percentage')");
+
+                            t.HasCheckConstraint("CK_organization_settings_late_fee_flat_amount", "\"LateFeeFlatAmount\" >= 0");
+
+                            t.HasCheckConstraint("CK_organization_settings_late_fee_grace_days", "\"LateFeeGraceDays\" >= 0");
+
+                            t.HasCheckConstraint("CK_organization_settings_late_fee_percentage", "\"LateFeePercentage\" >= 0 AND \"LateFeePercentage\" <= 100");
+                        });
+                });
+
             modelBuilder.Entity("PropertyOS.Domain.Entities.Permission", b =>
                 {
                     b.Property<Guid>("Id")
@@ -308,6 +443,17 @@ namespace PropertyOS.Infrastructure.Data.Migrations
                     b.ToTable("user_organization_roles", (string)null);
                 });
 
+            modelBuilder.Entity("PropertyOS.Domain.Entities.OrganizationSettings", b =>
+                {
+                    b.HasOne("PropertyOS.Domain.Entities.Organization", "Organization")
+                        .WithOne("Settings")
+                        .HasForeignKey("PropertyOS.Domain.Entities.OrganizationSettings", "OrganizationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Organization");
+                });
+
             modelBuilder.Entity("PropertyOS.Domain.Entities.Role", b =>
                 {
                     b.HasOne("PropertyOS.Domain.Entities.Organization", "Organization")
@@ -367,6 +513,8 @@ namespace PropertyOS.Infrastructure.Data.Migrations
             modelBuilder.Entity("PropertyOS.Domain.Entities.Organization", b =>
                 {
                     b.Navigation("Roles");
+
+                    b.Navigation("Settings");
 
                     b.Navigation("UserOrganizationRoles");
                 });

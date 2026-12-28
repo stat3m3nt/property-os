@@ -8,6 +8,8 @@ with expected(table_name, privilege) as (
   values
     ('organizations',            'SELECT'),
     ('organizations',            'UPDATE'),
+    ('organization_settings',     'SELECT'),
+    ('organization_settings',     'UPDATE'),
     ('permissions',              'SELECT'),
     ('roles',                    'SELECT'),
     ('roles',                    'INSERT'),

@@ -36,6 +36,9 @@ public sealed class PostgresFixture : IAsyncLifetime
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
             CREATE ROLE service_role NOLOGIN BYPASSRLS;
           END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'propertyos_api') THEN
+            CREATE ROLE propertyos_api LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
+          END IF;
         END $$;
         """;
 
@@ -60,7 +63,8 @@ public sealed class PostgresFixture : IAsyncLifetime
         await _container.StartAsync();
 
         await ExecuteAdminScriptAsync("stand-in roles", StandInRolesSql);
-        await MigrateEfSchemaAsync();
+        await MigrateEfSchemaAsync(
+            "20261120010520_AddRoleIntegrityConstraints");
 
         var root = FindRepoRoot();
 
@@ -72,6 +76,8 @@ public sealed class PostgresFixture : IAsyncLifetime
         {
             await ExecuteAdminScriptFileAsync(file);
         }
+
+        await MigrateEfSchemaAsync();
 
         // Same order as the README: history lock-down, then the runtime role.
         await ExecuteAdminScriptFileAsync(
@@ -268,14 +274,14 @@ public sealed class PostgresFixture : IAsyncLifetime
                 $"Could not find PropertyOS.sln above {AppContext.BaseDirectory}.");
     }
 
-    private async Task MigrateEfSchemaAsync()
+    private async Task MigrateEfSchemaAsync(string? targetMigration = null)
     {
         var options = new DbContextOptionsBuilder<PropertyOsDbContext>()
             .UseNpgsql(AdminConnectionString)
             .Options;
 
         await using var db = new PropertyOsDbContext(options);
-        await db.Database.MigrateAsync();
+        await db.Database.MigrateAsync(targetMigration);
     }
 
     private async Task ExecuteAdminScriptFileAsync(string path)

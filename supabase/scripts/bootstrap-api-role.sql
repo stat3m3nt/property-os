@@ -19,6 +19,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.roles                    TO prope
 GRANT SELECT, INSERT, DELETE         ON public.role_permissions         TO propertyos_api;
 GRANT SELECT, INSERT, DELETE         ON public.user_organization_roles  TO propertyos_api;
 GRANT SELECT                         ON public.users                    TO propertyos_api;
+GRANT SELECT, UPDATE                  ON public.organization_settings    TO propertyos_api;
 
 -- RLS policies call this helper, so the runtime role must be able to execute it.
 -- Guarded: on a fresh database the migration that creates it may not have run yet.

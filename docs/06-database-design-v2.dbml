@@ -126,6 +126,11 @@ Enum webhook_status {
   failed
   ignored
 }
+// Late fee calculation method
+Enum late_fee_calculation_type {
+  Flat
+  Percentage
+}
 
 // =========================================================================
 // DOMAIN: ORGANIZATION MANAGEMENT
@@ -155,17 +160,38 @@ Table organizations {
 
 Table organization_settings {
   id uuid [pk, default: `uuid_generate_v7()`]
-  organization_id uuid [not null, unique]
-  default_currency varchar(3) [not null]
+  organization_id uuid [not null]
+
+  // Localization
+  default_currency varchar(3) [not null, default: 'CAD']
   timezone varchar(100) [not null, default: 'America/Toronto']
   date_format varchar(20) [not null, default: 'YYYY-MM-DD']
   language varchar(10) [not null, default: 'en']
+
+  // Billing
   invoice_due_days int [not null, default: 30]
-  maintenance_auto_assign boolean [not null, default: false]
+  invoice_number_prefix varchar(30) [not null, default: 'INV-']
+  auto_generate_monthly_rent boolean [not null, default: false]
   allow_partial_payments boolean [not null, default: true]
 
-  created_at timestamptz
-  updated_at timestamptz
+  // Late fees
+  late_fees_enabled boolean [not null, default: false]
+  late_fee_grace_days int [not null, default: 5]
+  late_fee_calculation_type late_fee_calculation_type [not null, default: 'Flat']
+  late_fee_flat_amount decimal(18,2) [not null, default: 50.00]
+  late_fee_percentage decimal(5,2) [not null, default: 5.00]
+  compounding_late_fees boolean [not null, default: false]
+
+  // Maintenance
+  maintenance_auto_assign boolean [not null, default: false]
+  notify_tenants_on_maintenance_status_change boolean [not null, default: true]
+
+  // Leases
+  default_lease_term_months int [not null, default: 12]
+
+  // Audit
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
 
   indexes {
     organization_id [unique]

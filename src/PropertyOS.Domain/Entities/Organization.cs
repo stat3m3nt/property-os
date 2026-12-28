@@ -76,11 +76,16 @@ public sealed class Organization
     public Guid? UpdatedBy { get; set; }
 
     /// <summary>
+    /// Gets or sets the organization's operational settings.
+    /// </summary>
+    public OrganizationSettings? Settings { get; set; }
+
+    /// <summary>
     /// Gets or sets the user and role memberships associated with the organization.
     /// </summary>
     public ICollection<UserOrganizationRole> UserOrganizationRoles { get; set; }
         = new List<UserOrganizationRole>();
-    
+
     /// <summary>
     /// Gets or sets the roles associated with the organization.
     /// </summary>

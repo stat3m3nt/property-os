@@ -1,7 +1,7 @@
 # PropertyOS — API Design Specification
 
-**Document Version:** 1.0   
-**Author:** Andrew Evboifo  
+**Document Version:** 1.0
+**Author:** Andrew Evboifo
 **Last Updated:** July 2026
 
 ---
@@ -506,7 +506,7 @@ Every non-2xx response uses the following envelope:
 | `RESOURCE_NOT_FOUND` | 404 | Resource missing, deleted, or out of tenant scope |
 | `INSUFFICIENT_PERMISSION` | 403 | RBAC permission missing |
 | `ORGANIZATION_ACCESS_DENIED` | 403 | Caller is not a member of the requested organization |
-| `METHOD_NOT_ALLOWED` | 405 | HTTP method not supported for the resource | 
+| `METHOD_NOT_ALLOWED` | 405 | HTTP method not supported for the resource |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | Request content type not supported |
 | `UNAUTHORIZED` | 401 | Invalid/expired/missing token |
 | `CONFLICT` | 409 | Generic state conflict |
@@ -519,7 +519,7 @@ Every non-2xx response uses the following envelope:
 | `STRIPE_SIGNATURE_INVALID` | 400 | Webhook signature verification failed |
 | `IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` | 409 | Same key, different request body |
 | `INTERNAL_SERVER_ERROR` | 500 | Unhandled exception |
-| `REQUEST_FAILED` | other 4xx | Fallback when no more specific code exists | 
+| `REQUEST_FAILED` | other 4xx | Fallback when no more specific code exists |
 
 
 ---
@@ -554,8 +554,6 @@ Each domain section documents its resource model, endpoint summary table, and fu
   "name": "Harborview Property Group",
   "legalName": "Harborview Property Group Inc.",
   "billingEmail": "billing@harborview.example",
-  "timeZone": "America/Toronto",
-  "currency": "CAD",
   "createdAt": "2024-03-11T09:00:00.000Z",
   "updatedAt": "2026-06-02T17:21:04.000Z"
 }
@@ -570,30 +568,73 @@ Each domain section documents its resource model, endpoint summary table, and fu
 - **Request Body:**
 
 ```json
-{ "name": "Harborview Property Group", "billingEmail": "ap@harborview.example", "timeZone": "America/Toronto" }
+{ "name": "Harborview Property Group", "billingEmail": "ap@harborview.example" }
 ```
 
-- **Validation Rules:** `name` 2–200 chars if present; `billingEmail` valid email format; `timeZone` must be a valid IANA time zone identifier; `currency` immutable after first `OrganizationSubscription` is created (returns `422 ORGANIZATION_CURRENCY_LOCKED`).
+- **Validation Rules:** `name` must be 2-200 characters if present; `billingEmail` must have a valid email format.
 - **Business Rules:** Only one active organization profile per tenant; changes are written to `AuditLogs` with before/after diff.
 - **Responses:** `200`, `400`, `403`, `422`.
 
 #### `GET` / `PATCH /api/v1/organizations/current/settings`
 
-- **Purpose:** Manages `OrganizationSettings` (e.g., late fee grace period days, default lease term months, notification preferences, invoice numbering prefix).
-- **Example response body:**
+- **Purpose:** Retrieves or updates organization-level operational settings.
+- **Permissions:** `organizations:read` for GET; `organizations:write` for PATCH.
+- **Request Body (PATCH, any supported subset):**
 
 ```json
 {
-  "lateFeeGraceDays": 5,
-  "lateFeeFlatAmount": 50.00,
-  "defaultLeaseTermMonths": 12,
+  "defaultCurrency": "CAD",
+  "timeZone": "America/Toronto",
+  "dateFormat": "YYYY-MM-DD",
+  "language": "en",
+  "invoiceDueDays": 30,
   "invoiceNumberPrefix": "HPG-INV-",
   "autoGenerateMonthlyRent": true,
-  "notifyTenantsOnMaintenanceStatusChange": true
+  "allowPartialPayments": true,
+  "lateFeesEnabled": false,
+  "lateFeeGraceDays": 5,
+  "lateFeeCalculationType": "Flat",
+  "lateFeeFlatAmount": 50.00,
+  "lateFeePercentage": 5.00,
+  "compoundingLateFees": false,
+  "maintenanceAutoAssign": false,
+  "notifyTenantsOnMaintenanceStatusChange": true,
+  "defaultLeaseTermMonths": 12
 }
 ```
+- **PATCH Behavior:** All fields are optional. Only supplied fields are updated; omitted fields retain their existing values. Null values are not accepted for required settings.
 
-- **Business Rules:** `lateFeeFlatAmount` and `lateFeeGraceDays` used by the `Generate Monthly Rent` and `Late Fees` orchestration (Section 7.8). Changing `invoiceNumberPrefix` only affects invoices generated after the change; historical invoice numbers are immutable.
+- **Example Response Body:** GET and successful PATCH requests return the complete settings resource, including all supported fields and their current values.
+
+- **Validation Rules:**
+  - `defaultCurrency`: three-character ISO 4217 currency code.
+  - `timeZone`: valid IANA time zone identifier.
+  - `dateFormat`: maximum 20 characters.
+  - `language`: maximum 10 characters.
+  - `invoiceDueDays`: greater than zero.
+  - `invoiceNumberPrefix`: maximum 30 characters.
+  - `lateFeeGraceDays`: zero or greater.
+  - `lateFeeCalculationType`: `Flat` or `Percentage`.
+  - `lateFeeFlatAmount`: zero or greater, maximum two decimal places.
+  - `lateFeePercentage`: between 0 and 100, maximum two decimal places.
+  - `defaultLeaseTermMonths`: greater than zero.
+
+- **Business Rules:**
+  - Settings are scoped to the organization resolved from the authenticated request context. Clients cannot select another organization by supplying an organization identifier in the request body.
+  - `defaultCurrency` becomes immutable after the organization's first `OrganizationSubscription` is created. Attempts to change it return `422 ORGANIZATION_CURRENCY_LOCKED`.
+  - Late fees are disabled by default. Configured fee amounts and percentages are not applied unless `lateFeesEnabled` is true.
+  - When late fees are enabled, `lateFeeCalculationType` determines whether `lateFeeFlatAmount` or `lateFeePercentage` is applied.
+  - `lateFeeGraceDays` determines the grace period before late fee assessment.
+  - `compoundingLateFees` controls whether recurring late fees may be assessed according to the late-fee assessment rules in Section 7.8.
+  - `invoiceNumberPrefix` changes affect only newly generated invoices. Historical invoice numbers remain immutable.
+  - `autoGenerateMonthlyRent` controls whether monthly rent generation is automated.
+  - `allowPartialPayments` controls whether invoices can receive payments below their outstanding balance.
+  - `maintenanceAutoAssign` controls automatic maintenance assignment.
+  - `notifyTenantsOnMaintenanceStatusChange` controls tenant notifications for maintenance status changes.
+  - `defaultLeaseTermMonths` supplies the default lease duration when creating leases without an explicitly selected duration.
+  - Settings changes are recorded in the organization audit trail.
+
+- **Responses:** `200`, `400`, `403`, `404`, `422`.
 
 ---
 
@@ -1147,8 +1188,8 @@ This domain models the physical hierarchy: an **Organization** owns **Properties
 
 #### `POST /api/v1/invoices/{invoiceId}/late-fees/assess` (Action)
 
-- **Purpose:** Assesses a late fee on an overdue invoice per `OrganizationSettings.lateFeeGraceDays`/`lateFeeFlatAmount` (or percentage-based configuration).
-- **Business Rules:** Only invoices past `dueDate + graceDays` and still `amountDue > 0` are eligible (`422 INVOICE_NOT_ELIGIBLE_FOR_LATE_FEE`); one late fee per invoice per billing period unless the organization's settings explicitly allow recurring late fees (`compoundingLateFees: true`).
+- **Purpose:** Assesses a late fee on an overdue invoice using the organization's `OrganizationSettings`, including its configured grace period and selected flat or percentage calculation method.
+- **Business Rules:** Assessment is rejected with `422 LATE_FEES_DISABLED` when `OrganizationSettings.lateFeesEnabled` is `false`. When enabled, `lateFeeCalculationType` determines whether `lateFeeFlatAmount` or `lateFeePercentage` is applied to the invoice's outstanding balance. An invoice is eligible only after `dueDate + lateFeeGraceDays` and while `amountDue > 0`; otherwise, assessment returns `422 INVOICE_NOT_ELIGIBLE_FOR_LATE_FEE`. Only one late fee may be assessed per invoice per billing period unless `compoundingLateFees` is `true`, in which case recurring assessments follow the configured assessment rules.
 - **Responses:** `201`, `403`, `404`, `422`.
 
 
