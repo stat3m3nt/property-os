@@ -23,6 +23,7 @@
 
     <!-- OpenAPI document generation for the ASP.NET Core API -->
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="9.0.5" />
+    <PackageVersion Include="Swashbuckle.AspNetCore.SwaggerUI" Version="9.0.6" />
 
      <!-- JWT Bearer authentication for Supabase-issued tokens -->
      <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.5" />
